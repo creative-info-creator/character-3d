@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character 3D</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  #stage { position: fixed; inset: 0; cursor: pointer; touch-action: pan-y; }
+  #stage canvas { display: block; width: 100%; height: 100%; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const MODEL_SRC = "character.glb";
+const TILT_Y = 0.45;
+const TILT_X = 0.12;
+
+const stage = document.getElementById("stage");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setClearColor(0x000000, 0);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.55;
+scene.add(new THREE.HemisphereLight(0xfff6ee, 0xd9c7b5, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(2.5, 5, 4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 0.5, far: 15 });
+sun.shadow.radius = 6;
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.CircleGeometry(2, 48), new THREE.ShadowMaterial({ opacity: 0.15 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 50);
+camera.position.set(0, 1.15, 6.2);
+camera.lookAt(0, 1.0, 0);
+
+const turntable = new THREE.Group();
+scene.add(turntable);
+
+let mixer = null;
+let actions = [];
+let hovering = false;
+let playing = false;
+const target = { x: 0, y: 0 };
+
+function startWave() {
+  hovering = true;
+  if (playing || !actions.length) return;
+  playing = true;
+  actions.forEach((a) => { a.time = 0; a.paused = false; });
+}
+
+function endWave() {
+  hovering = false;
+  target.x = 0;
+  target.y = 0;
+}
+
+function onLoaded(gltf) {
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const outline = (Array.isArray(o.material) ? o.material : [o.material]).every((m) => m.name === "outline");
+    o.castShadow = !outline;
+  });
+  turntable.add(gltf.scene);
+  mixer = new THREE.AnimationMixer(gltf.scene);
+  actions = gltf.animations.map((clip) => {
+    const a = mixer.clipAction(clip);
+    a.setLoop(THREE.LoopRepeat, Infinity);
+    a.play();
+    a.paused = true;
+    return a;
+  });
+  mixer.update(0);
+  mixer.addEventListener("loop", () => {
+    if (hovering || !playing) return;
+    playing = false;
+    actions.forEach((a) => { a.time = 0; a.paused = true; });
+    mixer.update(0);
+  });
+  if (hovering) { hovering = false; startWave(); }
+}
+
+function onError(e) {
+  console.error("model load failed", e);
+}
+
+function loadModel() {
+  const loader = new GLTFLoader();
+  if (MODEL_SRC.startsWith("data:")) {
+    const bin = atob(MODEL_SRC.slice(MODEL_SRC.indexOf(",") + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    loader.parse(bytes.buffer, "", onLoaded, onError);
+    return;
+  }
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", MODEL_SRC);
+  xhr.responseType = "arraybuffer";
+  xhr.onload = () => (xhr.status === 200 || xhr.status === 0)
+    ? loader.parse(xhr.response, "", onLoaded, onError)
+    : onError(new Error("HTTP " + xhr.status));
+  xhr.onerror = () => onError(new Error("network error"));
+  xhr.send();
+}
+loadModel();
+
+stage.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") startWave(); });
+stage.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") endWave(); });
+stage.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "mouse") return;
+  const r = stage.getBoundingClientRect();
+  target.y = ((e.clientX - r.left) / r.width - 0.5) * 2 * TILT_Y;
+  target.x = ((e.clientY - r.top) / r.height - 0.5) * 2 * TILT_X;
+});
+stage.addEventListener("pointerup", (e) => {
+  if (e.pointerType === "mouse") return;
+  startWave();
+  hovering = false;
+});
+
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.position.z = 6.2 * Math.max(1, 0.85 / camera.aspect);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(stage);
+resize();
+
+let visible = true;
+new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; }).observe(stage);
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (!visible || document.hidden) return;
+  if (mixer && playing) mixer.update(dt);
+  const k = 1 - Math.exp(-dt * 6);
+  turntable.rotation.y += (target.y - turntable.rotation.y) * k;
+  turntable.rotation.x += (target.x - turntable.rotation.x) * k;
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
